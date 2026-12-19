@@ -4,7 +4,7 @@
 	"type": "module",
 	"scripts": {
 		"dev": "bun run ./src/index.ts",
-		"build": "bun build ./src/index.ts --compile --target=bun-linux-$(uname -m | sed 's/x86_64/x64/;s/aarch64/arm64/') --outfile ./dist/robochi-worker",
+		"build": "bun build ./src/index.ts --compile --aot --outfile ./dist/robochi-worker",
 		"start": "./dist/robochi-worker",
 		"type-check": "tsc --noEmit",
 		"clean": "rm -rf ./dist"

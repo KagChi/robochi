@@ -20,7 +20,7 @@ export interface ProcessedComment {
 	issue_title: string | null;
 	comment_body: string | null;
 	intent: "work_on_it" | "general_question" | null;
-	status: "pending" | "processing" | "completed" | "failed";
+	status: "pending" | "dispatched" | "processing" | "completed" | "failed";
 	worktree_id: number | null;
 	updated_at: number | null;
 }
@@ -195,7 +195,7 @@ export class DatabaseService {
 		await this.sql`UPDATE processed_comments SET worktree_id = ${worktreeId}, status = 'processing', updated_at = ${Date.now()} WHERE comment_id = ${commentId}`;
 	}
 
-	async updateCommentStatus(commentId: number, status: "pending" | "processing" | "completed" | "failed"): Promise<void> {
+	async updateCommentStatus(commentId: number, status: "pending" | "dispatched" | "processing" | "completed" | "failed"): Promise<void> {
 		await this.ready;
 		await this.sql`UPDATE processed_comments SET status = ${status}, updated_at = ${Date.now()} WHERE comment_id = ${commentId}`;
 	}
@@ -213,6 +213,18 @@ export class DatabaseService {
 			SET status = ${status}, updated_at = ${Date.now()}
 			WHERE worktree_id = ${worktreeId} AND status IN ('pending', 'processing')
 		`;
+	}
+
+	/** Atomically move a pending mention to "dispatched"; false when another runner already claimed it. */
+	async claimCommentForDispatch(commentId: number): Promise<boolean> {
+		await this.ready;
+		const rows = await this.sql`
+			UPDATE processed_comments
+			SET status = 'dispatched', updated_at = ${Date.now()}
+			WHERE comment_id = ${commentId} AND status = 'pending'
+			RETURNING comment_id
+		`;
+		return rows.length > 0;
 	}
 
 	async isCommentProcessed(commentId: number): Promise<boolean> {

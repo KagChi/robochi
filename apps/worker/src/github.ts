@@ -203,6 +203,24 @@ export class GitHubClient {
 		}
 	}
 
+	/** Dispatch a workflow run (a fresh GitHub-hosted runner / VM) with string inputs. */
+	async dispatchWorkflow(workflowFile: string, ref: string, inputs: Record<string, string>): Promise<void> {
+		try {
+			await this.octokit.request("POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches", {
+				owner: this.owner,
+				repo: this.repo,
+				workflow_id: workflowFile,
+				ref,
+				inputs
+			});
+		} catch (error) {
+			if (error instanceof Error) {
+				logger.error(`Failed to dispatch workflow ${workflowFile}: ${error.message}`);
+			}
+			throw error;
+		}
+	}
+
 	async getRepoFileContent(path: string): Promise<string | null> {
 		try {
 			const { data } = await this.octokit.rest.repos.getContent({

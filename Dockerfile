@@ -1,5 +1,5 @@
 # Stage 1: Builder - Build standalone executable from source
-FROM oven/bun:latest AS builder
+FROM oven/bun:1.5 AS builder
 
 # Install system dependencies
 RUN apt-get update && \
@@ -21,7 +21,7 @@ COPY packages/ ./packages/
 COPY apps/ ./apps/
 COPY biome.json tsconfig.json ./
 
-# Build standalone executable (bundles everything including Bun runtime)
+# Build standalone AOT executable (Bun 1.5 `bun build --compile --aot`)
 RUN bun run build
 
 # Verify executable was created
@@ -43,7 +43,7 @@ RUN apt-get update && \
 	rm -rf /var/lib/apt/lists/*
 
 # Install Bun runtime
-RUN curl -fsSL https://bun.sh/install | bash && \
+RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.5.0" && \
 	ln -s /root/.bun/bin/bun /usr/local/bin/bun
 
 # Install the Claude Code CLI (the agent harness used by the worker)

@@ -32,6 +32,9 @@ const configSchema = z
 		agentMaxTurns: z.number().int().positive().default(50),
 		commandTimeoutMs: z.number().int().positive().default(600000),
 		runOnce: z.boolean().default(false),
+		loopForMs: z.number().int().positive().optional(),
+		dispatchMode: z.boolean().default(false),
+		workflowFile: z.string().min(1).default("robochi.yml"),
 		targetIssue: z.number().int().positive().optional(),
 		targetCommentId: z.number().int().positive().optional(),
 		botUsername: z.string().min(1).optional()
@@ -79,6 +82,9 @@ export function loadConfig(): Config {
 		agentMaxTurns: optionalNumber(process.env.AGENT_MAX_TURNS, 50),
 		commandTimeoutMs: optionalNumber(process.env.COMMAND_TIMEOUT_MS, 600000),
 		runOnce: process.env.RUN_ONCE === "1" || process.env.RUN_ONCE === "true",
+		loopForMs: process.env.LOOP_FOR_MS ? optionalNumber(process.env.LOOP_FOR_MS, 0) || undefined : undefined,
+		dispatchMode: process.env.DISPATCH_MODE === "1" || process.env.DISPATCH_MODE === "true",
+		workflowFile: process.env.ROBOCHI_WORKFLOW_FILE || "robochi.yml",
 		targetIssue: process.env.TARGET_ISSUE ? optionalNumber(process.env.TARGET_ISSUE, 0) || undefined : undefined,
 		targetCommentId: process.env.TARGET_COMMENT_ID ? optionalNumber(process.env.TARGET_COMMENT_ID, 0) || undefined : undefined,
 		botUsername: process.env.BOT_USERNAME || undefined

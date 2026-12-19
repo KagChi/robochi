@@ -146,7 +146,9 @@ async function createFixture(aiTurns: AgentToolTurn[], maxRetryCycles = 3): Prom
 		claudeBin: "claude",
 		claudePermissionMode: "bypassPermissions",
 		claudeTimeoutMs: 30_000,
-		runOnce: false
+		runOnce: false,
+		dispatchMode: false,
+		workflowFile: "robochi.yml"
 	} satisfies Config;
 	const processor = new ProcessorService(db, github, ai as unknown as AIService, worktree, repoContext, config);
 

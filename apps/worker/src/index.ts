@@ -73,6 +73,29 @@ async function processQueuedComment(
 	}
 }
 
+/**
+ * Claim a pending mention and dispatch a workflow run for it: every task gets
+ * its own fresh GitHub-hosted runner (VM), which is the worker's unit of work.
+ */
+async function dispatchTask(issue: GitHubIssue, commentId: number, config: Config, db: DatabaseService, githubClient: GitHubClient): Promise<boolean> {
+	const claimed = await db.claimCommentForDispatch(commentId);
+	if (!claimed) {
+		return false;
+	}
+	try {
+		const repoContext = await githubClient.buildRepoContext();
+		await githubClient.dispatchWorkflow(config.workflowFile, repoContext.defaultBranch, {
+			issue_number: String(issue.number),
+			comment_id: String(commentId)
+		});
+		logger.info(`Dispatched a fresh runner for issue #${issue.number} (comment ${commentId})`);
+		return true;
+	} catch (error) {
+		await db.updateCommentStatus(commentId, "pending");
+		throw error;
+	}
+}
+
 async function processComments(
 	issues: GitHubIssue[],
 	botUsername: string,
@@ -100,6 +123,13 @@ async function processComments(
 				const existing = await db.getCommentRequest(comment.id);
 				if (existing) {
 					if (existing.status === "pending") {
+						if (config.dispatchMode) {
+							await dispatchTask(issue, comment.id, config, db, githubClient);
+						} else {
+							await processQueuedComment(issue, existing, botUsername, config, db, githubClient, assistant, aiService);
+						}
+					} else if (existing.status === "dispatched" && config.targetCommentId === comment.id) {
+						// This run was dispatched by the scheduler for this mention: do the work here.
 						await processQueuedComment(issue, existing, botUsername, config, db, githubClient, assistant, aiService);
 					}
 					continue;
@@ -120,7 +150,11 @@ async function processComments(
 
 				const queued = await db.getCommentRequest(comment.id);
 				if (queued?.status === "pending") {
-					await processQueuedComment(issue, queued, botUsername, config, db, githubClient, assistant, aiService);
+					if (config.dispatchMode) {
+						await dispatchTask(issue, comment.id, config, db, githubClient);
+					} else {
+						await processQueuedComment(issue, queued, botUsername, config, db, githubClient, assistant, aiService);
+					}
 				}
 			}
 		} catch (error) {
@@ -166,6 +200,7 @@ async function main(): Promise<void> {
 		let backoffDelay = 0;
 		const maxBackoff = 300_000;
 		let lastRetryCheck = 0;
+		const loopStartedAt = Date.now();
 
 		while (!isShuttingDown) {
 			try {
@@ -197,7 +232,12 @@ async function main(): Promise<void> {
 
 				backoffDelay = 0;
 				await new Promise((resolve) => setTimeout(resolve, config.pollInterval));
-				if (config.runOnce) {
+				if (config.loopForMs) {
+					if (Date.now() - loopStartedAt >= config.loopForMs) {
+						logger.info(`LOOP_FOR_MS (${config.loopForMs}ms) elapsed; exiting`);
+						break;
+					}
+				} else if (config.runOnce) {
 					logger.info("RUN_ONCE set; exiting after a single cycle");
 					break;
 				}
