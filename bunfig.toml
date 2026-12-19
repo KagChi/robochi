@@ -1,0 +1,3 @@
+[test]
+# Database-backed tests talk to a remote Postgres (Neon); allow slow round trips.
+timeout = 30000

@@ -36,14 +36,21 @@ export class GitHubClient {
 
 	async fetchIssues(): Promise<GitHubIssue[]> {
 		try {
-			const { data } = await this.octokit.rest.issues.listForRepo({
-				owner: this.owner,
-				repo: this.repo,
-				state: "all",
-				per_page: 100
-			});
-
-			return data;
+			const issues: GitHubIssue[] = [];
+			for (let page = 1; page <= 10; page++) {
+				const { data } = await this.octokit.rest.issues.listForRepo({
+					owner: this.owner,
+					repo: this.repo,
+					state: "open",
+					per_page: 100,
+					page
+				});
+				issues.push(...data);
+				if (data.length < 100) {
+					break;
+				}
+			}
+			return issues;
 		} catch (error) {
 			if (error instanceof Error) {
 				logger.error(`Failed to fetch issues: ${error.message}`);
@@ -83,14 +90,21 @@ export class GitHubClient {
 
 	async fetchIssueComments(issueNumber: number): Promise<GitHubComment[]> {
 		try {
-			const { data } = await this.octokit.rest.issues.listComments({
-				owner: this.owner,
-				repo: this.repo,
-				issue_number: issueNumber,
-				per_page: 100
-			});
-
-			return data;
+			const comments: GitHubComment[] = [];
+			for (let page = 1; page <= 10; page++) {
+				const { data } = await this.octokit.rest.issues.listComments({
+					owner: this.owner,
+					repo: this.repo,
+					issue_number: issueNumber,
+					per_page: 100,
+					page
+				});
+				comments.push(...data);
+				if (data.length < 100) {
+					break;
+				}
+			}
+			return comments;
 		} catch (error) {
 			if (error instanceof Error) {
 				logger.error(`Failed to fetch comments for issue #${issueNumber}: ${error.message}`);
@@ -114,6 +128,37 @@ export class GitHubClient {
 		} catch (error) {
 			if (error instanceof Error) {
 				logger.error(`Failed to create pull request: ${error.message}`);
+			}
+			throw error;
+		}
+	}
+
+	async findOpenPullRequestByBranch(branchName: string): Promise<GitHubPullRequest | null> {
+		const { data } = await this.octokit.rest.pulls.list({
+			owner: this.owner,
+			repo: this.repo,
+			state: "open",
+			head: `${this.owner}:${branchName}`,
+			per_page: 100
+		});
+
+		return (data[0] as unknown as GitHubPullRequest | undefined) ?? null;
+	}
+
+	async findOrCreatePullRequestForBranch(branchName: string, base: string, title: string, body: string): Promise<GitHubPullRequest> {
+		const existing = await this.findOpenPullRequestByBranch(branchName);
+		if (existing) {
+			return existing;
+		}
+
+		try {
+			return await this.createPullRequest(branchName, base, title, body);
+		} catch (error) {
+			// A restart may have created the PR after the lookup. Reuse it instead
+			// of failing the job or opening a duplicate.
+			const afterFailure = await this.findOpenPullRequestByBranch(branchName);
+			if (afterFailure) {
+				return afterFailure;
 			}
 			throw error;
 		}

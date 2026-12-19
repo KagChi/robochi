@@ -1,12 +1,137 @@
-import { DatabaseService, logger } from "@kagchi/robochi-core";
-import { loadConfig } from "./config";
-import { GitHubClient } from "./github";
-import { AIService } from "./services/ai";
+import { DatabaseService, logger, type ProcessedComment } from "@kagchi/robochi-core";
+import { type Config, loadConfig } from "./config";
+import { GitHubClient, type GitHubIssue } from "./github";
+import { AIService, type AssistantService } from "./services/ai";
+import { ClaudeHarnessService } from "./services/claude-harness";
+import { configureGitIdentity } from "./services/git-identity";
+import { containsBotMention } from "./services/mentions";
 import { cleanupMergedWorktrees, processFollowUp, processIssue, retryActiveWorktrees } from "./services/processor";
 
 let isShuttingDown = false;
 
-async function main() {
+function createAssistant(config: Config): AssistantService {
+	if (config.agentHarness === "claude") {
+		return new ClaudeHarnessService({
+			bin: config.claudeBin,
+			permissionMode: config.claudePermissionMode,
+			timeoutMs: config.claudeTimeoutMs,
+			...(config.claudeModel ? { model: config.claudeModel } : {})
+		});
+	}
+
+	if (!config.aiApiBaseUrl || !config.aiApiKey || !config.aiModel) {
+		throw new Error("AGENT_HARNESS=openai requires AI_API_BASE_URL, AI_API_KEY and AI_MODEL");
+	}
+	return new AIService(config.aiApiBaseUrl, config.aiApiKey, config.aiModel);
+}
+
+async function processQueuedComment(
+	issue: GitHubIssue,
+	request: ProcessedComment,
+	botUsername: string,
+	config: Config,
+	db: DatabaseService,
+	githubClient: GitHubClient,
+	assistant: AssistantService,
+	aiService: AIService | null
+): Promise<void> {
+	let intent = request.intent;
+
+	try {
+		if (!intent) {
+			intent = await assistant.classifyIntent(issue.title, issue.body || "", request.comment_body || "");
+			await db.updateCommentIntent(request.comment_id, intent);
+		}
+
+		if (intent === "general_question") {
+			const repoContext = await githubClient.buildRepoContext();
+			const answer = await assistant.answerQuestion(repoContext, issue.title, issue.body || "", request.comment_body || "");
+			await githubClient.createIssueComment(issue.number, answer);
+			await db.updateCommentStatus(request.comment_id, "completed");
+			logger.info(`Answered @${botUsername} mention on issue #${issue.number}`);
+			return;
+		}
+
+		const existingJob = await db.getPersistentWorktreeForIssue(issue.number);
+		if (existingJob) {
+			logger.info(`Attaching mention to existing worktree ${existingJob.worktree_id} for issue #${issue.number}`);
+			await processFollowUp(existingJob, issue, request.comment_id, request.comment_body || "", config, db, githubClient, aiService);
+		} else {
+			await processIssue(issue, request.comment_id, request.comment_body || "", request.mentioned_by, config, db, githubClient, aiService);
+		}
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		logger.error(`Failed to process comment ${request.comment_id} on issue #${issue.number}: ${message}`);
+		if (intent === "general_question") {
+			await db.updateCommentStatus(request.comment_id, "pending");
+		} else {
+			const job = await db.getPersistentWorktreeForIssue(issue.number);
+			if (!job) {
+				await db.updateCommentStatus(request.comment_id, "pending");
+			}
+		}
+	}
+}
+
+async function processComments(
+	issues: GitHubIssue[],
+	botUsername: string,
+	config: Config,
+	db: DatabaseService,
+	githubClient: GitHubClient,
+	assistant: AssistantService,
+	aiService: AIService | null
+): Promise<void> {
+	for (const issue of issues) {
+		if (issue.pull_request) {
+			continue;
+		}
+
+		try {
+			const comments = await githubClient.fetchIssueComments(issue.number);
+			for (const comment of comments) {
+				if (config.targetCommentId !== undefined && comment.id !== config.targetCommentId) {
+					continue;
+				}
+				if (comment.user?.login === botUsername) {
+					continue;
+				}
+
+				const existing = await db.getCommentRequest(comment.id);
+				if (existing) {
+					if (existing.status === "pending") {
+						await processQueuedComment(issue, existing, botUsername, config, db, githubClient, assistant, aiService);
+					}
+					continue;
+				}
+
+				const body = comment.body || "";
+				if (!containsBotMention(body, botUsername)) {
+					continue;
+				}
+
+				await db.enqueueComment({
+					commentId: comment.id,
+					issueNumber: issue.number,
+					issueTitle: issue.title,
+					body,
+					mentionedBy: comment.user?.login || "unknown"
+				});
+
+				const queued = await db.getCommentRequest(comment.id);
+				if (queued?.status === "pending") {
+					await processQueuedComment(issue, queued, botUsername, config, db, githubClient, assistant, aiService);
+				}
+			}
+		} catch (error) {
+			logger.error(`Error processing issue #${issue.number}`, {
+				error: error instanceof Error ? error.message : String(error)
+			});
+		}
+	}
+}
+
+async function main(): Promise<void> {
 	let db: DatabaseService | null = null;
 
 	try {
@@ -14,139 +139,45 @@ async function main() {
 		logger.info("Worker starting...", {
 			repo: config.ghRepo,
 			pollInterval: config.pollInterval,
-			worktreeBasePath: config.worktreeBasePath,
-			dbPath: config.dbPath
+			retryInterval: config.retryInterval,
+			maxRetryCycles: config.maxRetryCycles
 		});
 
-		// Initialize database
-		db = new DatabaseService(config.dbPath);
-		logger.info("Database initialized");
-
-		// Initialize services
+		db = new DatabaseService(config.databaseUrl);
 		const githubClient = new GitHubClient(config.ghToken, config.ghRepo);
-		const aiService = new AIService(config.aiApiBaseUrl, config.aiApiKey, config.aiModel);
-
-		// Fetch authenticated user (bot username)
-		const authenticatedUser = await githubClient.getAuthenticatedUser();
-		const botUsername = authenticatedUser.login;
+		const assistant = createAssistant(config);
+		const aiService = assistant instanceof AIService ? assistant : null;
+		let botUsername: string;
+		let gitIdentity: ReturnType<typeof configureGitIdentity>;
+		if (config.botUsername) {
+			// GitHub Actions (or a GitHub App installation token) cannot call GET /user,
+			// so the bot login and commit identity are provided via configuration.
+			botUsername = config.botUsername;
+			gitIdentity = configureGitIdentity({ login: botUsername, id: 0, email: `${botUsername}@users.noreply.github.com` });
+		} else {
+			const authenticatedUser = await githubClient.getAuthenticatedUser();
+			botUsername = authenticatedUser.login;
+			gitIdentity = configureGitIdentity(authenticatedUser);
+		}
 		logger.info(`Authenticated as @${botUsername}`);
+		logger.info(`Agent harness: ${config.agentHarness}`);
+		logger.info(`Git commits will use the ${gitIdentity.name} identity`);
 
 		let backoffDelay = 0;
-		const maxBackoff = 300000; // 5 minutes
-		const retryInterval = 300000; // 5 minutes for retry check
-
+		const maxBackoff = 300_000;
 		let lastRetryCheck = 0;
 
 		while (!isShuttingDown) {
 			try {
-				// Fetch all issues
 				const issues = await githubClient.fetchIssues();
-				logger.info(`Fetched ${issues.length} issues from ${config.ghRepo}`);
+				logger.info(`Fetched ${issues.length} open issues from ${config.ghRepo}`);
+				const scopedIssues = config.targetIssue ? issues.filter((issue) => issue.number === config.targetIssue) : issues;
+				await processComments(scopedIssues, botUsername, config, db, githubClient, assistant, aiService);
 
-				// Process each issue's comments
-				for (const issue of issues) {
-					try {
-						const comments = await githubClient.fetchIssueComments(issue.number);
-
-						// Check each comment for bot mention
-						for (const comment of comments) {
-							const commentId = comment.id;
-
-							// Skip if already processed
-							if (await db.isCommentProcessed(commentId)) {
-								continue;
-							}
-
-							// Check if bot is mentioned
-							const commentBody = comment.body || "";
-							const mentionPattern = new RegExp(`@${botUsername}\\b`, "i");
-							if (!mentionPattern.test(commentBody)) {
-								continue;
-							}
-
-							logger.info(`Bot mentioned in issue #${issue.number}, comment ${commentId}`, {
-								author: comment.user?.login,
-								commentUrl: comment.html_url
-							});
-
-							// Classify intent
-							const intent = await aiService.classifyIntent(issue.title, issue.body || "", commentBody);
-							logger.info(`Intent classified as: ${intent}`, { issueNumber: issue.number, commentId });
-
-							// Mark comment as processed
-							await db.markCommentProcessed(commentId, issue.number, comment.user?.login || "unknown");
-
-							if (issue.pull_request) {
-								const existingPrJob = db.getWorktreeByPullRequestNumber(issue.number);
-
-								if (!existingPrJob) {
-									logger.warn(`No persisted job found for PR #${issue.number}`);
-									continue;
-								}
-
-								if (intent === "work_on_it") {
-									logger.info(`Processing PR follow-up for #${issue.number}`);
-									await processFollowUp(existingPrJob, issue, commentBody, config, db, githubClient, aiService);
-								} else {
-									logger.info(`Answering question on PR #${issue.number}`);
-									try {
-										const repoContext = await githubClient.buildRepoContext();
-										const answer = await aiService.answerQuestion(repoContext, issue.title, issue.body || "", commentBody);
-										await githubClient.createIssueComment(issue.number, answer);
-										logger.info(`Posted answer on PR #${issue.number}`);
-									} catch (error) {
-										logger.error(`Failed to answer question on PR #${issue.number}`, {
-											error: error instanceof Error ? error.message : String(error)
-										});
-									}
-								}
-
-								continue;
-							}
-
-							// Only process if intent is to work on it
-							if (intent === "work_on_it") {
-								const existingJob = db.getPersistentWorktreeForIssue(issue.number);
-
-								if (existingJob) {
-									logger.info(`Skipping issue #${issue.number}, persistent job already exists`, {
-										worktreeId: existingJob.worktree_id,
-										status: existingJob.status,
-										prUrl: existingJob.pr_url
-									});
-									continue;
-								}
-
-								logger.info(`Processing issue #${issue.number}`);
-								await processIssue(issue, commentId, commentBody, comment.user?.login || "unknown", config, db, githubClient, aiService);
-							} else {
-								logger.info(`Answering question on issue #${issue.number}`);
-								try {
-									const repoContext = await githubClient.buildRepoContext();
-									const answer = await aiService.answerQuestion(repoContext, issue.title, issue.body || "", commentBody);
-									await githubClient.createIssueComment(issue.number, answer);
-									logger.info(`Posted answer on issue #${issue.number}`);
-								} catch (error) {
-									logger.error(`Failed to answer question on issue #${issue.number}`, {
-										error: error instanceof Error ? error.message : String(error)
-									});
-								}
-							}
-						}
-					} catch (error) {
-						logger.error(`Error processing issue #${issue.number}`, {
-							error: error instanceof Error ? error.message : String(error)
-						});
-					}
-				}
-
-				// Periodic retry and cleanup tasks
 				const now = Date.now();
-				if (now - lastRetryCheck >= retryInterval) {
-					logger.info("Running retry and cleanup tasks");
-
+				if (now - lastRetryCheck >= config.retryInterval) {
 					try {
-						await retryActiveWorktrees(config, db, githubClient);
+						await retryActiveWorktrees(config, db, githubClient, aiService);
 					} catch (error) {
 						logger.error("Error during retry task", {
 							error: error instanceof Error ? error.message : String(error)
@@ -164,13 +195,13 @@ async function main() {
 					lastRetryCheck = now;
 				}
 
-				// Reset backoff on success
 				backoffDelay = 0;
-
-				// Wait for poll interval
 				await new Promise((resolve) => setTimeout(resolve, config.pollInterval));
+				if (config.runOnce) {
+					logger.info("RUN_ONCE set; exiting after a single cycle");
+					break;
+				}
 			} catch (error) {
-				// Exponential backoff on error
 				backoffDelay = Math.min(backoffDelay === 0 ? 5000 : backoffDelay * 2, maxBackoff);
 				logger.error(`Error in main loop, retrying in ${backoffDelay}ms`, {
 					error: error instanceof Error ? error.message : String(error)
@@ -186,15 +217,12 @@ async function main() {
 		});
 		process.exit(1);
 	} finally {
-		// Close database connection
 		if (db) {
-			db.close();
-			logger.info("Database connection closed");
+			await db.close();
 		}
 	}
 }
 
-// Graceful shutdown
 process.on("SIGINT", () => {
 	logger.info("Received SIGINT, shutting down gracefully...");
 	isShuttingDown = true;

@@ -35,7 +35,34 @@ Create a `.env` file in the project root with:
 GH_TOKEN=your_github_token
 GH_REPO=owner/repository
 POLL_INTERVAL=30000
+
+# Agent harness: claude (default) or openai
+AGENT_HARNESS=claude
+CLAUDE_BIN=claude
+CLAUDE_MODEL=
+CLAUDE_PERMISSION_MODE=bypassPermissions
+CLAUDE_TIMEOUT_MS=1800000
+ANTHROPIC_API_KEY=your_anthropic_key   # or CLAUDE_CODE_OAUTH_TOKEN
 ```
+
+### Agent Harness (Claude Code)
+
+The worker supports two coding-agent backends behind the `AgentRunner`
+interface (`apps/worker/src/services/agent.ts`):
+
+- **`claude` (default)** — `ClaudeHarnessService` in
+  `apps/worker/src/services/claude-harness.ts`. It shells out to the Claude
+  Code CLI (`claude -p … --output-format json --permission-mode …`) with the
+  git worktree as `cwd`, so Claude Code's own Read/Write/Edit/Glob/Grep/Bash
+  tools do the work. It also answers `@bot` questions and classifies comment
+  intent (plain `claude -p` with `--tools ""`), so OpenAI is not needed.
+- **`openai`** — the legacy `RepositoryAgentService` tool loop
+  (`apps/worker/src/services/agent.ts`) using `AIService`
+  (`apps/worker/src/services/ai.ts`) and the `AI_*` env vars.
+
+The worker commits, pushes, and opens the PR itself (`WorktreeService` +
+`ProcessorService`); the agent is told never to run `git commit`/`git push`.
+Verification still runs through `WorktreeService.verifyWorktree`.
 
 ### Workspace Commands
 

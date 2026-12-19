@@ -1,0 +1,88 @@
+name: Robochi
+
+on:
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Issue number to process
+        required: true
+      comment_id:
+        description: Optional comment id to scope the run to
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: robochi-${{ github.event.issue.number || inputs.issue_number || 'manual' }}
+  cancel-in-progress: false
+
+jobs:
+  robochi:
+    # Only humans with write access may trigger the bot from a comment; the bot's
+    # own comments and fork/PR comments never start a job.
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue && !github.event.issue.pull_request &&
+       contains(github.event.comment.body, '@robochi') &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout robochi worker
+        uses: actions/checkout@v4
+        with:
+          repository: KagChi/robochi
+          ref: main
+          path: robochi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.2"
+
+      - name: Install robochi dependencies
+        working-directory: robochi
+        run: bun install --frozen-lockfile
+
+      - name: Install Claude Code CLI
+        run: |
+          bun add -g @anthropic-ai/claude-code
+          echo "${HOME}/.bun/bin" >> "$GITHUB_PATH"
+          claude --version
+
+      - name: Prepare target repository
+        env:
+          GH_TOKEN: ${{ secrets.ROBOCHI_TOKEN || github.token }}
+        run: |
+          git config --global user.name "robochi"
+          git config --global user.email "robochi@users.noreply.github.com"
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" repo
+
+      - name: Run robochi (single pass)
+        working-directory: robochi
+        env:
+          GH_TOKEN: ${{ secrets.ROBOCHI_TOKEN || github.token }}
+          GH_REPO: ${{ github.repository }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AGENT_HARNESS: claude
+          CLAUDE_BIN: claude
+          CLAUDE_MODEL: ${{ vars.ROBOCHI_CLAUDE_MODEL }}
+          CLAUDE_PERMISSION_MODE: bypassPermissions
+          CLAUDE_TIMEOUT_MS: "2700000"
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_BASE_URL: ${{ vars.ANTHROPIC_BASE_URL }}
+          ANTHROPIC_MODEL: ${{ vars.ROBOCHI_CLAUDE_MODEL }}
+          WORKTREE_BASE_PATH: ${{ github.workspace }}/worktrees
+          REPO_PATH: ${{ github.workspace }}/repo
+          RUN_ONCE: "1"
+          TARGET_ISSUE: ${{ github.event.issue.number || inputs.issue_number }}
+          TARGET_COMMENT_ID: ${{ github.event.comment.id || inputs.comment_id || '' }}
+          BOT_USERNAME: ${{ vars.ROBOCHI_BOT_USERNAME || 'robochi' }}
+          POLL_INTERVAL: "1000"
+        run: bun run apps/worker/src/index.ts

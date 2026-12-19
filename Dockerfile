@@ -38,28 +38,29 @@ RUN apt-get update && \
 		curl \
 		wget \
 		unzip \
-		build-essential && \
+		build-essential \
+		default-jdk-headless && \
 	rm -rf /var/lib/apt/lists/*
 
 # Install Bun runtime
 RUN curl -fsSL https://bun.sh/install | bash && \
 	ln -s /root/.bun/bin/bun /usr/local/bin/bun
 
-# Install Go 1.26.5 (latest stable)
-RUN wget https://go.dev/dl/go1.26.5.linux-arm64.tar.gz && \
-	tar -C /usr/local -xzf go1.26.5.linux-arm64.tar.gz && \
-	rm go1.26.5.linux-arm64.tar.gz
+# Install the Claude Code CLI (the agent harness used by the worker)
+RUN bun add -g @anthropic-ai/claude-code && \
+	ln -sf /root/.bun/bin/claude /usr/local/bin/claude && \
+	claude --version
+
+# Install Go for the image architecture
+RUN GO_ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/') && \
+	wget "https://go.dev/dl/go1.26.5.linux-${GO_ARCH}.tar.gz" && \
+	tar -C /usr/local -xzf "go1.26.5.linux-${GO_ARCH}.tar.gz" && \
+	rm "go1.26.5.linux-${GO_ARCH}.tar.gz"
 ENV PATH="/usr/local/go/bin:${PATH}"
 
-# Install Jabba (Java version manager) and JDK 25
-RUN curl -sL https://github.com/Jabba-Team/jabba/raw/main/install.sh | \
-	JABBA_COMMAND="install zulu@1.25 -o /usr/local/jdk-25" bash
-ENV JAVA_HOME="/usr/local/jdk-25"
+# Debian's default JDK tracks the current supported OpenJDK release.
+ENV JAVA_HOME="/usr/lib/jvm/default-java"
 ENV PATH="${JAVA_HOME}/bin:${PATH}"
-
-# Configure git for runtime worktree commits
-RUN git config --global user.email "robochi@example.com" && \
-	git config --global user.name "Robochi Bot"
 
 WORKDIR /app
 

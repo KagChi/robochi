@@ -1,20 +1,134 @@
 import { logger } from "@kagchi/robochi-core";
 import OpenAI from "openai";
+import type { ChatCompletionMessageParam, ChatCompletionTool } from "openai/resources/chat/completions";
 import type { RepoContext } from "../github";
 
 export type IntentClassification = "work_on_it" | "general_question";
 
-export interface AnalysisResult {
-	plan: string;
-	commands: string[];
-	verifyCommands: string[];
+/** Plain chat helpers the worker needs for intent classification and Q&A. */
+export interface AssistantService {
+	classifyIntent(issueTitle: string, issueBody: string, commentText: string): Promise<IntentClassification>;
+	answerQuestion(repoContext: RepoContext, issueTitle: string, issueBody: string, commentText: string): Promise<string>;
 }
 
-export interface FixResult {
-	plan: string;
-	commands: string[];
-	verifyCommands?: string[];
+export interface AgentToolCall {
+	id: string;
+	type: "function";
+	function: {
+		name: string;
+		arguments: string;
+	};
 }
+
+export interface AgentChatMessage {
+	role: "system" | "user" | "assistant" | "tool";
+	content: string | null;
+	tool_call_id?: string;
+	tool_calls?: AgentToolCall[];
+}
+
+export interface AgentToolTurn {
+	assistantMessage: AgentChatMessage;
+	toolCalls: AgentToolCall[];
+}
+
+const AGENT_TOOLS: ChatCompletionTool[] = [
+	{
+		type: "function",
+		function: {
+			name: "list_files",
+			description: "List files and directories at a relative path inside the issue worktree.",
+			parameters: {
+				type: "object",
+				properties: {
+					path: { type: "string", description: "Relative directory path. Use . for the root." }
+				},
+				additionalProperties: false
+			}
+		}
+	},
+	{
+		type: "function",
+		function: {
+			name: "read_file",
+			description: "Read a UTF-8 text file from the issue worktree.",
+			parameters: {
+				type: "object",
+				properties: {
+					path: { type: "string", description: "Relative file path." }
+				},
+				required: ["path"],
+				additionalProperties: false
+			}
+		}
+	},
+	{
+		type: "function",
+		function: {
+			name: "write_file",
+			description: "Create or replace a UTF-8 text file inside the issue worktree with its complete new contents.",
+			parameters: {
+				type: "object",
+				properties: {
+					path: { type: "string", description: "Relative file path." },
+					content: { type: "string", description: "Complete file contents." }
+				},
+				required: ["path", "content"],
+				additionalProperties: false
+			}
+		}
+	},
+	{
+		type: "function",
+		function: {
+			name: "delete_file",
+			description: "Delete a file from the issue worktree.",
+			parameters: {
+				type: "object",
+				properties: {
+					path: { type: "string", description: "Relative file path." }
+				},
+				required: ["path"],
+				additionalProperties: false
+			}
+		}
+	},
+	{
+		type: "function",
+		function: {
+			name: "run_command",
+			description: "Run one finite, non-interactive command inside the issue worktree.",
+			parameters: {
+				type: "object",
+				properties: {
+					command: { type: "string", description: "A finite shell command allowed by the Docker runtime." }
+				},
+				required: ["command"],
+				additionalProperties: false
+			}
+		}
+	},
+	{
+		type: "function",
+		function: {
+			name: "finish",
+			description: "Finish the task after the repository has been fully implemented and internally verified.",
+			parameters: {
+				type: "object",
+				properties: {
+					plan: { type: "string", description: "Concise summary of the completed implementation." },
+					verify_commands: {
+						type: "array",
+						items: { type: "string" },
+						description: "Optional finite verification commands."
+					}
+				},
+				required: ["plan"],
+				additionalProperties: false
+			}
+		}
+	}
+];
 
 export class AIService {
 	private client: OpenAI;
@@ -23,28 +137,21 @@ export class AIService {
 	constructor(apiBaseUrl: string, apiKey: string, model: string) {
 		this.client = new OpenAI({
 			apiKey,
-			baseURL: apiBaseUrl
+			baseURL: apiBaseUrl,
+			timeout: 120_000,
+			maxRetries: 0
 		});
 		this.model = model;
 	}
 
-	private parseJsonObject<T>(content: string): T {
-		const firstBrace = content.indexOf("{");
-		const lastBrace = content.lastIndexOf("}");
-		const jsonStr = firstBrace !== -1 && lastBrace !== -1 ? content.slice(firstBrace, lastBrace + 1) : content;
-
-		try {
-			return JSON.parse(jsonStr) as T;
-		} catch (parseError) {
-			// Some models emit invalid JSON escapes like \$ or \. inside shell commands.
-			const repaired = jsonStr.replace(/\\(?!["\\/bfnrtu])/g, "\\\\");
-			try {
-				return JSON.parse(repaired) as T;
-			} catch {
-				logger.error(`Failed to parse AI response as JSON. Raw content: ${content}`);
-				throw new Error(`Failed to parse JSON: ${parseError instanceof Error ? parseError.message : String(parseError)}`);
-			}
-		}
+	private async complete(messages: ChatCompletionMessageParam[], maxTokens: number, temperature: number, tools = false): Promise<OpenAI.Chat.Completions.ChatCompletion> {
+		return this.client.chat.completions.create({
+			model: this.model,
+			messages,
+			temperature,
+			max_tokens: maxTokens,
+			...(tools ? { tools: AGENT_TOOLS, tool_choice: "required" as const } : {})
+		});
 	}
 
 	async answerQuestion(repoContext: RepoContext, issueTitle: string, issueBody: string, commentText: string): Promise<string> {
@@ -79,22 +186,18 @@ ${commentText}
 Answer:`;
 
 		try {
-			const completion = await this.client.chat.completions.create({
-				model: this.model,
-				messages: [
+			const completion = await this.complete(
+				[
 					{ role: "system", content: systemPrompt },
 					{ role: "user", content: userPrompt }
 				],
-				temperature: 0.5,
-				max_tokens: 1000
-			});
-
+				8000,
+				0.5
+			);
 			const content = completion.choices?.[0]?.message?.content?.trim();
-
 			if (!content) {
 				throw new Error("Empty response from AI API");
 			}
-
 			return content;
 		} catch (error) {
 			if (error instanceof Error) {
@@ -105,29 +208,17 @@ Answer:`;
 	}
 
 	async classifyIntent(issueTitle: string, issueBody: string, commentText: string): Promise<IntentClassification> {
-		const systemPrompt = `You are a GitHub bot assistant that classifies user intent from issue comments.
+		const explicitWorkRequest = /\b(work on|implement|fix|develop|solve|continue|go ahead|do it|create (?:a )?(?:pr|pull request)|open (?:a )?(?:pr|pull request))\b/i;
+		if (explicitWorkRequest.test(commentText)) {
+			return "work_on_it";
+		}
 
-Your task is to determine if a comment is asking you to work on the issue (implement/fix/develop) or just asking a general question.
+		const systemPrompt = `Classify the user's comment as either "work_on_it" or "general_question".
 
-Classification rules:
-- "work_on_it": User explicitly asks you to implement, fix, develop, work on, or solve the issue
-- "general_question": User is asking for information, clarification, help, or general discussion
+Use "work_on_it" when the user explicitly asks you to implement, fix, develop, work on, solve, continue, or open a pull request for the issue.
+Use "general_question" when the user only asks for information, clarification, help, or discussion.
 
-Examples of "work_on_it":
-- "can you work on this?"
-- "please fix this bug"
-- "implement this feature"
-- "@bot solve this issue"
-- "can you help with this implementation?"
-
-Examples of "general_question":
-- "what do you think about this?"
-- "how should we approach this?"
-- "can you explain this error?"
-- "is this the right approach?"
-- "@bot what's your opinion?"
-
-Respond with ONLY "work_on_it" or "general_question", nothing else.`;
+Respond with only one label: work_on_it or general_question.`;
 
 		const userPrompt = `Issue Title: ${issueTitle}
 
@@ -140,18 +231,15 @@ ${commentText}
 Classification:`;
 
 		try {
-			const completion = await this.client.chat.completions.create({
-				model: this.model,
-				messages: [
+			const completion = await this.complete(
+				[
 					{ role: "system", content: systemPrompt },
 					{ role: "user", content: userPrompt }
 				],
-				temperature: 0.3,
-				max_tokens: 10
-			});
-
+				300,
+				0.3
+			);
 			const classification = completion.choices?.[0]?.message?.content?.trim().toLowerCase();
-
 			if (classification === "work_on_it" || classification === "general_question") {
 				return classification;
 			}
@@ -166,173 +254,55 @@ Classification:`;
 		}
 	}
 
-	async analyzeIssue(repoContext: RepoContext, issueTitle: string, issueBody: string, commentText: string): Promise<AnalysisResult> {
-		const systemPrompt = `You are a GitHub bot assistant that analyzes issues and creates implementation plans for the repository ${repoContext.name}.
+	async nextToolTurn(messages: AgentChatMessage[], mode: "implement" | "fix"): Promise<AgentToolTurn> {
+		const maxAttempts = 3;
 
-Your task is to:
-1. Understand the issue requirements
-2. Create a detailed implementation plan tailored to THIS repository
-3. Generate shell commands to implement the solution
+		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+			const attemptMessages =
+				attempt === 1 ? messages : [...messages, { role: "user" as const, content: "Your previous response contained no tool call. Call an available tool now; do not reply with prose." }];
 
-Repository context:
-- Language: ${repoContext.language || "unknown"}
-- Description: ${repoContext.description || "(none)"}
-- Default branch: ${repoContext.defaultBranch}
-- Root files: ${repoContext.tree.join(", ") || "(empty)"}
+			try {
+				const completion = await this.complete(attemptMessages as unknown as ChatCompletionMessageParam[], 12_000, mode === "fix" ? 0.3 : 0.5, true);
+				const rawMessage = completion.choices?.[0]?.message;
+				if (!rawMessage) {
+					throw new Error("Empty response from AI API");
+				}
 
-${repoContext.readme ? `README (excerpt):\n${repoContext.readme.slice(0, 3000)}` : ""}
+				const toolCalls = (rawMessage.tool_calls ?? [])
+					.filter((call) => call.type === "function")
+					.map((call) => ({
+						id: call.id,
+						type: "function" as const,
+						function: {
+							name: call.function.name,
+							arguments: call.function.arguments
+						}
+					}));
 
-IMPORTANT: Infer available build/test/lint commands from the repository's file structure and conventions. Do not assume any specific toolchain. Use whatever commands the repository actually supports based on its language and files (e.g. Makefile, package.json, Cargo.toml, go.mod, pyproject.toml, pom.xml, etc.).
+				if (toolCalls.length === 0) {
+					throw new Error("AI did not call a tool");
+				}
 
-Your response must be valid JSON with this structure:
-{
-  "plan": "Detailed implementation plan as a string",
-  "commands": ["command1", "command2", "command3"],
-  "verifyCommands": ["command1", "command2"]
-}
+				return {
+					assistantMessage: {
+						role: "assistant",
+						content: rawMessage.content ?? null,
+						tool_calls: toolCalls
+					},
+					toolCalls
+				};
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				if (attempt === maxAttempts) {
+					logger.error(`Failed to get AI tool calls after ${maxAttempts} attempts: ${message}`);
+					throw error;
+				}
 
-- commands: shell commands to implement the solution (be specific and complete). Each command must be a single shell command. Do NOT use heredocs (cat << EOF). Instead, use echo with -e or printf, or write files via separate script invocations. All newlines inside JSON strings must be escaped as \\n. NEVER include git commands for config/add/commit/push/reset/clean/checkout/switch/branch/worktree - git operations are handled automatically. NEVER include destructive commands such as rm -rf, sudo, su, dd, mkfs, shutdown, reboot, docker lifecycle commands, or kubectl mutation commands.
-- verifyCommands: finite, non-interactive shell commands to verify the implementation works (e.g. run tests, type-check, build, lint - whatever this repository supports). NEVER use dev/watch/server commands such as dev, start, serve, watch, preview, or any command that keeps running.
-
-Respond with ONLY the JSON, no markdown, no code fences. Ensure all string values are properly JSON-escaped.`;
-
-		const userPrompt = `Issue Title: ${issueTitle}
-
-Issue Body:
-${issueBody}
-
-User Request:
-${commentText}
-
-Analyze this issue and provide an implementation plan with commands:`;
-
-		try {
-			const completion = await this.client.chat.completions.create({
-				model: this.model,
-				messages: [
-					{ role: "system", content: systemPrompt },
-					{ role: "user", content: userPrompt }
-				],
-				temperature: 0.7,
-				max_tokens: 4000
-			});
-
-			const content = completion.choices?.[0]?.message?.content?.trim();
-
-			if (!content) {
-				throw new Error("Empty response from AI API");
+				logger.warn(`AI tool-call attempt ${attempt}/${maxAttempts} failed: ${message}; retrying`);
+				await new Promise((resolve) => setTimeout(resolve, attempt * 1000));
 			}
-
-			const result = this.parseJsonObject<AnalysisResult>(content);
-
-			if (!result.plan || !Array.isArray(result.commands) || !Array.isArray(result.verifyCommands)) {
-				throw new Error("Invalid analysis result structure");
-			}
-
-			return result;
-		} catch (error) {
-			if (error instanceof Error) {
-				logger.error(`Failed to analyze issue: ${error.message}`);
-			}
-			throw error;
 		}
-	}
 
-	async fixErrors(
-		repoContext: RepoContext,
-		issueTitle: string,
-		verifyCommands: string[],
-		errorOutput: string,
-		jobContext?: { plan: string | null; implementationCommands: string | null }
-	): Promise<FixResult> {
-		const systemPrompt = `You are a self-healing code fixer bot for repository ${repoContext.name}.
-
-A previous implementation failed verification. Your job is to analyze the failure and produce fix commands that resolve the errors.
-
-Repository context:
-- Language: ${repoContext.language || "unknown"}
-- Description: ${repoContext.description || "(none)"}
-- Default branch: ${repoContext.defaultBranch}
-- Root files: ${repoContext.tree.join(", ") || "(empty)"}
-
-${repoContext.readme ? `README (excerpt):\n${repoContext.readme.slice(0, 2000)}` : ""}
-
-Current job context:
-- Issue title: ${issueTitle}
-- Original implementation plan: ${jobContext?.plan || "(unknown)"}
-- Commands already applied: ${jobContext?.implementationCommands || "(unknown)"}
-
-Your response must be valid JSON with this structure:
-{
-  "plan": "Brief explanation of what was wrong and how you will fix it",
-  "commands": ["fix command 1", "fix command 2"],
-  "verifyCommands": ["finite verification command 1", "finite verification command 2"]
-}
-
-Rules:
-- Each command must be a single shell command. No heredocs (cat << EOF). Use echo -e or printf instead. Escape newlines in JSON as \\n.
-- NEVER include git commands for config/add/commit/push/reset/clean/checkout/switch/branch/worktree - handled automatically.
-- NEVER include destructive commands such as rm -rf, sudo, su, dd, mkfs, shutdown, reboot, docker lifecycle commands, or kubectl mutation commands.
-- Infer the right toolchain from repo files (Makefile, package.json, Cargo.toml, go.mod, pyproject.toml, pom.xml, etc.).
-- Focus on fixing the specific errors shown. Be surgical.
-- Do not assume any runtime, language, package manager, linter, formatter, or test framework. Infer them only from repository context, failed commands, and error output.
-- If the error comes from a linter, formatter, parser, compiler, type-checker, or test runner, prefer the repository's own safe fixer command when one exists. If no fixer exists, edit the smallest affected files directly.
-- Verification commands must be finite and non-interactive. Do not run dev/watch/server commands.
-- Treat the failing command list and error output below as primary context for the next fix. Address the concrete diagnostics shown before attempting unrelated cleanup.
-- If any previous verification command is invalid, unavailable, long-running, or wrong for this repository, return a corrected verifyCommands list.
-- If previous verification commands are still good, return the same verifyCommands list.
-
-Respond with ONLY the JSON, no markdown, no code fences.`;
-
-		const userPrompt = `Issue Title: ${issueTitle}
-
-Original implementation plan:
-${jobContext?.plan || "(unknown)"}
-
-Commands already applied:
-${jobContext?.implementationCommands || "(unknown)"}
-
-Verification commands that failed:
-${verifyCommands.join("\n")}
-
-Error output:
-${errorOutput.slice(0, 6000)}
-
-Provide fix commands:`;
-
-		try {
-			const completion = await this.client.chat.completions.create({
-				model: this.model,
-				messages: [
-					{ role: "system", content: systemPrompt },
-					{ role: "user", content: userPrompt }
-				],
-				temperature: 0.4,
-				max_tokens: 4000
-			});
-
-			const content = completion.choices?.[0]?.message?.content?.trim();
-
-			if (!content) {
-				throw new Error("Empty response from AI API");
-			}
-
-			const result = this.parseJsonObject<FixResult>(content);
-
-			if (!result.plan || !Array.isArray(result.commands)) {
-				throw new Error("Invalid fix result structure");
-			}
-
-			if (result.verifyCommands && !Array.isArray(result.verifyCommands)) {
-				throw new Error("Invalid fix verifyCommands structure");
-			}
-
-			return result;
-		} catch (error) {
-			if (error instanceof Error) {
-				logger.error(`Failed to generate fixes: ${error.message}`);
-			}
-			throw error;
-		}
+		throw new Error("Failed to get AI tool calls");
 	}
 }

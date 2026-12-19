@@ -1,0 +1,15 @@
+.git
+.env
+.env.*
+data
+worktrees
+node_modules
+**/node_modules
+dist
+**/dist
+*.db
+*.db-shm
+*.db-wal
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
