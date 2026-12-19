@@ -4,6 +4,14 @@ import { DatabaseService } from "./database";
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const schema = `robochi_test_${process.pid}`;
+
+/** Direct (non-pooler) connection pinned to the test schema: Neon's pooler rejects startup options. */
+function schemaUrl(baseUrl: string, name: string): string {
+	const url = new URL(baseUrl);
+	url.hostname = url.hostname.replace("-pooler.", ".");
+	url.searchParams.set("options", `-c search_path=${name}`);
+	return url.toString();
+}
 const describeDb = DATABASE_URL ? describe : describe.skip;
 
 let admin: SQL | null = null;
@@ -13,7 +21,7 @@ beforeAll(async () => {
 	if (!DATABASE_URL) {
 		return;
 	}
-	admin = new SQL(DATABASE_URL, { max: 1 });
+	admin = new SQL(schemaUrl(DATABASE_URL, "public"), { max: 1 });
 	await admin.unsafe(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
 	await admin.unsafe(`CREATE SCHEMA ${schema}`);
 });
@@ -40,7 +48,7 @@ afterAll(async () => {
 });
 
 function createDatabase(): DatabaseService {
-	const db = new DatabaseService(DATABASE_URL as string, { searchPath: schema });
+	const db = new DatabaseService(schemaUrl(DATABASE_URL as string, schema));
 	fixtures.push(db);
 	return db;
 }

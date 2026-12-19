@@ -9,13 +9,21 @@ import { SQL } from "bun";
 import type { Config } from "../config";
 import type { GitHubClient, GitHubIssue, RepoContext } from "../github";
 import type { AgentChatMessage, AgentToolCall, AgentToolTurn, AIService } from "./ai";
-import { ProcessorService } from "./processor";
+import { buildPullRequestTitle, ProcessorService } from "./processor";
 import { WorktreeService } from "./worktree";
 
 const execFileAsync = promisify(execFile);
 const temporaryDirectories: string[] = [];
 const DATABASE_URL = process.env.TEST_DATABASE_URL ?? process.env.DATABASE_URL;
 const schema = `robochi_processor_test_${process.pid}`;
+
+/** Direct (non-pooler) connection pinned to the test schema: Neon's pooler rejects startup options. */
+function schemaUrl(baseUrl: string, name: string): string {
+	const url = new URL(baseUrl);
+	url.hostname = url.hostname.replace("-pooler.", ".");
+	url.searchParams.set("options", `-c search_path=${name}`);
+	return url.toString();
+}
 const describeProcessor = DATABASE_URL ? describe : describe.skip;
 const databases: DatabaseService[] = [];
 
@@ -25,7 +33,7 @@ beforeAll(async () => {
 	if (!DATABASE_URL) {
 		return;
 	}
-	admin = new SQL(DATABASE_URL, { max: 1 });
+	admin = new SQL(schemaUrl(DATABASE_URL, "public"), { max: 1 });
 	await admin.unsafe(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
 	await admin.unsafe(`CREATE SCHEMA ${schema}`);
 });
@@ -84,7 +92,7 @@ interface ProcessorFixture {
 	processor: ProcessorService;
 	issue: GitHubIssue;
 	comments: string[];
-	pullRequests: Array<{ head: string; base: string }>;
+	pullRequests: Array<{ head: string; base: string; title: string }>;
 }
 
 async function createFixture(aiTurns: AgentToolTurn[], maxRetryCycles = 3): Promise<ProcessorFixture> {
@@ -97,7 +105,7 @@ async function createFixture(aiTurns: AgentToolTurn[], maxRetryCycles = 3): Prom
 	await git(repoPath, ["config", "user.email", "robochi@example.com"]);
 	await git(repoPath, ["config", "user.name", "Robochi Bot"]);
 
-	const db = new DatabaseService(DATABASE_URL as string, { searchPath: schema });
+	const db = new DatabaseService(schemaUrl(DATABASE_URL as string, schema));
 	databases.push(db);
 	const worktree = new WorktreeService({
 		basePath: path.join(root, "worktrees"),
@@ -116,15 +124,15 @@ async function createFixture(aiTurns: AgentToolTurn[], maxRetryCycles = 3): Prom
 	const ai = new ScriptedAI(aiTurns);
 	const issue = { number: 1, title: "Init Bun project", body: "Create the initial project", pull_request: undefined } as GitHubIssue;
 	const comments: string[] = [];
-	const pullRequests: Array<{ head: string; base: string }> = [];
+	const pullRequests: Array<{ head: string; base: string; title: string }> = [];
 	const github = {
 		fetchIssueComments: async () => comments.map((body, index) => ({ id: index + 1, body, user: { login: "robochi" } })),
 		createIssueComment: async (_issueNumber: number, body: string) => {
 			comments.push(body);
 			return { body } as never;
 		},
-		findOrCreatePullRequestForBranch: async (head: string, base: string) => {
-			pullRequests.push({ head, base });
+		findOrCreatePullRequestForBranch: async (head: string, base: string, title: string) => {
+			pullRequests.push({ head, base, title });
 			return { html_url: "https://github.com/kagchi/repo-test/pull/12", number: 12 } as never;
 		}
 	} as unknown as GitHubClient;
@@ -187,6 +195,7 @@ describeProcessor("ProcessorService", () => {
 		expect(saved?.pr_url).toBe("https://github.com/kagchi/repo-test/pull/12");
 		expect(fixture.pullRequests).toHaveLength(1);
 		expect(fixture.pullRequests[0].base).toBe("main");
+		expect(fixture.pullRequests[0].title).toBe("feat: Init Bun project (#1)");
 		expect(fixture.comments).toHaveLength(1);
 		expect(fixture.comments[0]).toContain("https://github.com/kagchi/repo-test/pull/12");
 		expect((await fixture.db.getCommentRequest(100))?.status).toBe("completed");
@@ -211,4 +220,12 @@ describeProcessor("ProcessorService", () => {
 		expect(fixture.comments).toHaveLength(1);
 		expect((await fixture.db.getCommentRequest(101))?.status).toBe("failed");
 	}, 30_000);
+
+	test("builds conventional PR titles from issue titles", () => {
+		expect(buildPullRequestTitle({ number: 4, title: "Add GET /health endpoint" })).toBe("feat: Add GET /health endpoint (#4)");
+		expect(buildPullRequestTitle({ number: 5, title: "Fix crash on empty note body." })).toBe("fix: Fix crash on empty note body (#5)");
+		expect(buildPullRequestTitle({ number: 6, title: "Refactor the notes store" })).toBe("refactor: Refactor the notes store (#6)");
+		expect(buildPullRequestTitle({ number: 7, title: "Update README screenshots" })).toBe("chore: Update README screenshots (#7)");
+		expect(buildPullRequestTitle({ number: 8, title: "   " })).toBe("chore: resolve issue (#8)");
+	});
 });

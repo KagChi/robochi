@@ -9,6 +9,25 @@ import { WorktreeService } from "./worktree";
 
 const MAX_VERIFICATION_ATTEMPTS = 3;
 
+const CONVENTIONAL_PREFIX_RULES: Array<[RegExp, string]> = [
+	[/^(add|implement|create|introduce|build|support|allow|init|initialize|generate|expose|enable)\b/, "feat"],
+	[/^(fix|bug|repair|correct|handle|prevent|stop|avoid)\b/, "fix"],
+	[/^(refactor|clean|simplify|rename|move|extract|restructure)\b/, "refactor"],
+	[/^(docs?|document|documentation|readme)\b/, "docs"],
+	[/^(test|tests|testing|cover)\b/, "test"],
+	[/^(perf|optimize|optimise|speed)\b/, "perf"],
+	[/^(bump|upgrade|deps|dependencies)\b/, "build"],
+	[/^(update|improve|enhance|tweak|adjust|polish|chore)\b/, "chore"]
+];
+
+/** Turn an issue title into a conventional-commit style PR title. */
+export function buildPullRequestTitle(issue: Pick<GitHubIssue, "title" | "number">): string {
+	const title = (issue.title || "").trim().replace(/\.+$/, "");
+	const lower = title.toLowerCase();
+	const prefix = CONVENTIONAL_PREFIX_RULES.find(([pattern]) => pattern.test(lower))?.[1] ?? "chore";
+	return `${prefix}: ${title || `resolve issue`} (#${issue.number})`;
+}
+
 interface VerificationResult {
 	verified: boolean;
 	lastError: string;
@@ -220,7 +239,7 @@ ${marker}`;
 		const pr = await this.github.findOrCreatePullRequestForBranch(
 			worktree.branch_name,
 			this.defaultBranch,
-			`Fix: Issue #${issue.number}`,
+			buildPullRequestTitle(issue),
 			`## Summary
 
 This PR solves #${issue.number}: ${worktree.issue_title || issue.title}

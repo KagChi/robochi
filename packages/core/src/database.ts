@@ -60,13 +60,12 @@ export class DatabaseService {
 	private readonly sql: SQL;
 	private readonly ready: Promise<void>;
 
-	constructor(connectionString: string, options?: { searchPath?: string }) {
+	constructor(connectionString: string) {
 		this.sql = new SQL(connectionString, {
 			max: 10,
 			idleTimeout: 20,
 			connectionTimeout: 15,
-			bigint: true,
-			...(options?.searchPath ? { connection: { search_path: options.searchPath } } : {})
+			bigint: true
 		});
 		this.ready = this.initialize();
 		// Surface initialization errors through the first awaited method instead of
