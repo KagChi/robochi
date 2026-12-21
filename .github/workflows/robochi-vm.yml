@@ -1,0 +1,48 @@
+name: Robochi VM
+
+# A disposable "VM": one fresh GitHub-hosted container (Bun 1.5) that checks out
+# the repository and runs a shell command. The robochi agent dispatches it through
+# its create_vm / vm_status tools.
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: Shell command to run in this fresh VM after the repo is checked out
+        required: true
+      label:
+        description: Short label shown in the run title
+        required: false
+
+permissions:
+  contents: read
+
+run-name: robochi-vm · ${{ inputs.label || inputs.command }}
+
+jobs:
+  vm:
+    runs-on: ubuntu-latest
+    container:
+      image: oven/bun:1.5
+    timeout-minutes: 30
+    steps:
+      - name: Install git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+          rm -rf /var/lib/apt/lists/*
+
+      - name: Checkout repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" src
+
+      - name: Run command
+        working-directory: src
+        env:
+          VM_COMMAND: ${{ inputs.command }}
+        run: |
+          set +e
+          bash -c "$VM_COMMAND" 2>&1
+          code=$?
+          echo "exit code: $code"
+          exit $code

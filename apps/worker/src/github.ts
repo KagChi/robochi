@@ -221,6 +221,40 @@ export class GitHubClient {
 		}
 	}
 
+	/** Recent runs of a workflow file (newest first). */
+	async listWorkflowRuns(
+		workflowFile: string,
+		limit = 5
+	): Promise<Array<{ id: number; status: string | null; conclusion: string | null; displayTitle: string | null; createdAt: string; htmlUrl: string }>> {
+		const { data } = await this.octokit.rest.actions.listWorkflowRuns({ owner: this.owner, repo: this.repo, workflow_id: workflowFile, per_page: limit });
+		return data.workflow_runs.map((run) => ({
+			id: run.id,
+			status: run.status,
+			conclusion: run.conclusion ?? null,
+			displayTitle: run.display_title ?? null,
+			createdAt: run.created_at,
+			htmlUrl: run.html_url
+		}));
+	}
+
+	/** Read one workflow run's status/conclusion. */
+	async getWorkflowRun(runId: number): Promise<{ id: number; name: string | null; status: string | null; conclusion: string | null; htmlUrl: string }> {
+		const { data } = await this.octokit.rest.actions.getWorkflowRun({ owner: this.owner, repo: this.repo, run_id: runId });
+		return { id: data.id, name: data.name ?? null, status: data.status, conclusion: data.conclusion, htmlUrl: data.html_url };
+	}
+
+	/** List the jobs (each job is one VM) of a workflow run. */
+	async listWorkflowRunJobs(runId: number): Promise<Array<{ id: number; name: string; status: string; conclusion: string | null }>> {
+		const { data } = await this.octokit.rest.actions.listJobsForWorkflowRun({ owner: this.owner, repo: this.repo, run_id: runId, per_page: 100 });
+		return data.jobs.map((job) => ({ id: job.id, name: job.name, status: job.status, conclusion: job.conclusion ?? null }));
+	}
+
+	/** Download the plain-text log of one job. */
+	async getWorkflowJobLogs(jobId: number): Promise<string> {
+		const { data } = await this.octokit.rest.actions.downloadJobLogsForWorkflowRun({ owner: this.owner, repo: this.repo, job_id: jobId });
+		return typeof data === "string" ? data : String(data ?? "");
+	}
+
 	async getRepoFileContent(path: string): Promise<string | null> {
 		try {
 			const { data } = await this.octokit.rest.repos.getContent({

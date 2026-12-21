@@ -85,6 +85,32 @@ slower than under the JIT.
   for the ~4h43m poll loop.
 - **`actions: write`** — needed by the dispatcher to start task VMs.
 
+## The agent's VM tools (create_vm / vm_status)
+
+Every task already runs in a fresh GitHub-hosted container (`container: image:
+oven/bun:1.5`). On top of that the agent can create **more** VMs on demand:
+
+- `robochi-vm.yml` — a small workflow that dispatches a fresh container job
+  (Bun 1.5, repository checked out) and runs one shell command. Add it next to
+  `robochi.yml` in the watched repository.
+- **Claude harness** gets the tools through a stdio MCP server
+  (`apps/worker/src/services/vm-mcp-server.mjs`, attached with `--mcp-config`):
+  `create_vm { command, label? }` dispatches `robochi-vm.yml`, and
+  `vm_status { run_id? }` lists runs or returns one run's status + log tail.
+- **OpenAI harness** gets the same two tools as native function tools
+  (`apps/worker/src/services/ai.ts`, executed in `agent.ts` via
+  `GitHubVmService`).
+
+The agent prompt tells it: *use `create_vm` when you need a clean runtime or an
+isolated environment for a command, then poll `vm_status` for the result.*
+
+## PR titles written by the agent
+
+The agent finishes with a `PR_TITLE: <conventional commit title>` line (Claude
+harness) or a `pr_title` argument on `finish` (OpenAI harness). That title is
+stored on the worktree (`worktrees.pr_title`) and used for the pull request;
+`buildPullRequestTitle(issue)` is only the fallback when the agent omits it.
+
 ## Known limits
 
 - **30-second polling is a long-lived job, not cron.** GitHub schedule cron is

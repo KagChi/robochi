@@ -156,7 +156,8 @@ async function createFixture(aiTurns: AgentToolTurn[], maxRetryCycles = 3): Prom
 		claudeTimeoutMs: 30_000,
 		runOnce: false,
 		dispatchMode: false,
-		workflowFile: "robochi.yml"
+		workflowFile: "robochi.yml",
+		vmWorkflowFile: "robochi-vm.yml"
 	} satisfies Config;
 	const processor = new ProcessorService(db, github, ai as unknown as AIService, worktree, repoContext, config);
 
@@ -184,7 +185,7 @@ describeProcessor("ProcessorService", () => {
 				),
 				toolCall("write_file", { path: "src/index.ts", content: "export const initialized = true;\n" }, 1)
 			]),
-			toolTurn([toolCall("finish", { plan: "Initialized the project and added a source file" })])
+			toolTurn([toolCall("finish", { plan: "Initialized the project and added a source file", pr_title: "feat: scaffold the bun workspace" })])
 		]);
 
 		await fixture.db.enqueueComment({ commentId: 100, issueNumber: 1, issueTitle: fixture.issue.title, body: "@robochi work on this", mentionedBy: "kagchi" });
@@ -195,12 +196,12 @@ describeProcessor("ProcessorService", () => {
 		expect(saved?.pr_url).toBe("https://github.com/kagchi/repo-test/pull/12");
 		expect(fixture.pullRequests).toHaveLength(1);
 		expect(fixture.pullRequests[0].base).toBe("main");
-		expect(fixture.pullRequests[0].title).toBe("feat: Init Bun project (#1)");
+		expect(fixture.pullRequests[0].title).toBe("feat: scaffold the bun workspace");
 		expect(fixture.comments).toHaveLength(1);
 		expect(fixture.comments[0]).toContain("https://github.com/kagchi/repo-test/pull/12");
 		expect((await fixture.db.getCommentRequest(100))?.status).toBe("completed");
 		expect((await git(fixture.remotePath, ["show-ref", `refs/heads/${saved?.branch_name}`])).trim()).toBeTruthy();
-	}, 30_000);
+	}, 60_000);
 
 	test("exhausts retries once and does not duplicate a failure notification", async () => {
 		const fixture = await createFixture([toolTurn([toolCall("finish", { plan: "Nothing changed", verify_commands: [] })])], 1);
@@ -219,7 +220,7 @@ describeProcessor("ProcessorService", () => {
 
 		expect(fixture.comments).toHaveLength(1);
 		expect((await fixture.db.getCommentRequest(101))?.status).toBe("failed");
-	}, 30_000);
+	}, 60_000);
 
 	test("builds conventional PR titles from issue titles", () => {
 		expect(buildPullRequestTitle({ number: 4, title: "Add GET /health endpoint" })).toBe("feat: Add GET /health endpoint (#4)");

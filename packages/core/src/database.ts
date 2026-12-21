@@ -39,6 +39,7 @@ export interface Worktree {
 	retry_count: number;
 	last_retry_at: number | null;
 	plan: string | null;
+	pr_title: string | null;
 	implementation_commands: string | null;
 	verify_commands: string | null;
 	last_error: string | null;
@@ -104,6 +105,7 @@ export class DatabaseService {
 				retry_count INTEGER NOT NULL DEFAULT 0,
 				last_retry_at BIGINT,
 				plan TEXT,
+				pr_title TEXT,
 				implementation_commands TEXT,
 				verify_commands TEXT,
 				last_error TEXT,
@@ -135,6 +137,7 @@ export class DatabaseService {
 			["worktrees", "comment_id", "BIGINT"],
 			["worktrees", "issue_title", "TEXT"],
 			["worktrees", "plan", "TEXT"],
+			["worktrees", "pr_title", "TEXT"],
 			["worktrees", "implementation_commands", "TEXT"],
 			["worktrees", "verify_commands", "TEXT"],
 			["worktrees", "last_error", "TEXT"],
@@ -270,11 +273,14 @@ export class DatabaseService {
 		await this.sql`UPDATE worktrees SET verify_commands = ${JSON.stringify(verifyCommands)} WHERE worktree_id = ${worktreeId}`;
 	}
 
-	async updateWorktreePlan(worktreeId: number, plan: string, implementationCommands: string[], verifyCommands: string[]): Promise<void> {
+	async updateWorktreePlan(worktreeId: number, plan: string, implementationCommands: string[], verifyCommands: string[], prTitle?: string): Promise<void> {
 		await this.ready;
 		await this.sql`
 			UPDATE worktrees
-			SET plan = ${plan}, implementation_commands = ${JSON.stringify(implementationCommands)}, verify_commands = ${JSON.stringify(verifyCommands)}
+			SET plan = ${plan},
+				implementation_commands = ${JSON.stringify(implementationCommands)},
+				verify_commands = ${JSON.stringify(verifyCommands)},
+				pr_title = COALESCE(${prTitle?.trim() || null}, pr_title)
 			WHERE worktree_id = ${worktreeId}
 		`;
 	}

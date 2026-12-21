@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { buildClaudeArgs, ClaudeHarnessService, parseClaudeJsonResult } from "./claude-harness";
+import { buildClaudeArgs, ClaudeHarnessService, extractPullRequestTitle, parseClaudeJsonResult } from "./claude-harness";
 
 const temporaryDirectories: string[] = [];
 
@@ -36,6 +36,18 @@ describe("parseClaudeJsonResult", () => {
 	});
 });
 
+describe("extractPullRequestTitle", () => {
+	test("pulls the PR_TITLE line out of the summary", () => {
+		const { title, summary } = extractPullRequestTitle("Did the work\nPR_TITLE: fix: handle empty note body\nRan tests");
+		expect(title).toBe("fix: handle empty note body");
+		expect(summary).toBe("Did the work\nRan tests");
+	});
+
+	test("returns no title when the line is missing", () => {
+		expect(extractPullRequestTitle("Just a summary").title).toBeUndefined();
+	});
+});
+
 describe("buildClaudeArgs", () => {
 	test("builds print-mode args with permission mode and model", () => {
 		const args = buildClaudeArgs("do the thing", { bin: "claude", model: "claude-sonnet-4-5", permissionMode: "acceptEdits", timeoutMs: 1000 });
@@ -55,7 +67,9 @@ describe("ClaudeHarnessService", () => {
 		temporaryDirectories.push(directory);
 		await fs.writeFile(path.join(directory, "package.json"), JSON.stringify({ scripts: { check: "bun --version" } }));
 
-		const bin = await createStubBin('printf \'{"type":"result","subtype":"success","is_error":false,"result":"Created files and ran bun run check","num_turns":3,"total_cost_usd":0.02}\'');
+		const bin = await createStubBin(
+			`printf '%s' '{"type":"result","subtype":"success","is_error":false,"result":"Created files and ran bun run check\\nPR_TITLE: feat: scaffold the workspace","num_turns":3,"total_cost_usd":0.02}'`
+		);
 		const harness = new ClaudeHarnessService({ bin, permissionMode: "bypassPermissions", timeoutMs: 10_000 });
 
 		const result = await harness.run({
@@ -68,6 +82,8 @@ describe("ClaudeHarnessService", () => {
 		});
 
 		expect(result.plan).toContain("Created files");
+		expect(result.plan).not.toContain("PR_TITLE");
+		expect(result.prTitle).toBe("feat: scaffold the workspace");
 		expect(result.verifyCommands).toEqual(["bun run check"]);
 	});
 

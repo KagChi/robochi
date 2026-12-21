@@ -35,6 +35,7 @@ const configSchema = z
 		loopForMs: z.number().int().positive().optional(),
 		dispatchMode: z.boolean().default(false),
 		workflowFile: z.string().min(1).default("robochi.yml"),
+		vmWorkflowFile: z.string().min(1).default("robochi-vm.yml"),
 		targetIssue: z.number().int().positive().optional(),
 		targetCommentId: z.number().int().positive().optional(),
 		botUsername: z.string().min(1).optional()
@@ -85,6 +86,7 @@ export function loadConfig(): Config {
 		loopForMs: process.env.LOOP_FOR_MS ? optionalNumber(process.env.LOOP_FOR_MS, 0) || undefined : undefined,
 		dispatchMode: process.env.DISPATCH_MODE === "1" || process.env.DISPATCH_MODE === "true",
 		workflowFile: process.env.ROBOCHI_WORKFLOW_FILE || "robochi.yml",
+		vmWorkflowFile: process.env.ROBOCHI_VM_WORKFLOW_FILE || "robochi-vm.yml",
 		targetIssue: process.env.TARGET_ISSUE ? optionalNumber(process.env.TARGET_ISSUE, 0) || undefined : undefined,
 		targetCommentId: process.env.TARGET_COMMENT_ID ? optionalNumber(process.env.TARGET_COMMENT_ID, 0) || undefined : undefined,
 		botUsername: process.env.BOT_USERNAME || undefined

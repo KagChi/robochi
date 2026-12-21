@@ -5,6 +5,7 @@ import { type AgentRunner, RepositoryAgentService } from "./agent";
 import type { AIService } from "./ai";
 import { ClaudeHarnessService } from "./claude-harness";
 import { buildRuntimeProfile, formatRuntimeProfile } from "./runtime-profile";
+import { GitHubVmService, type VmService } from "./vm";
 import { WorktreeService } from "./worktree";
 
 const MAX_VERIFICATION_ATTEMPTS = 3;
@@ -211,7 +212,7 @@ ${marker}`;
 					errorOutput: lastError
 				});
 
-				await this.db.updateWorktreePlan(current.worktree_id, fix.plan, [], fix.verifyCommands);
+				await this.db.updateWorktreePlan(current.worktree_id, fix.plan, [], fix.verifyCommands, fix.prTitle);
 				await this.db.logProcessing(current.worktree_id, "self_heal", "completed", fix.plan);
 				const refreshed = await this.db.getWorktreeById(current.worktree_id);
 				if (refreshed) {
@@ -239,7 +240,7 @@ ${marker}`;
 		const pr = await this.github.findOrCreatePullRequestForBranch(
 			worktree.branch_name,
 			this.defaultBranch,
-			buildPullRequestTitle(issue),
+			worktree.pr_title?.trim() || buildPullRequestTitle(issue),
 			`## Summary
 
 This PR solves #${issue.number}: ${worktree.issue_title || issue.title}
@@ -294,7 +295,7 @@ Closes #${issue.number}`
 					verifyCommands: storedVerifyCommands
 				});
 
-				await this.db.updateWorktreePlan(current.worktree_id, result.plan, [], result.verifyCommands);
+				await this.db.updateWorktreePlan(current.worktree_id, result.plan, [], result.verifyCommands, result.prTitle);
 				await this.db.logProcessing(current.worktree_id, "implementation", "completed", result.plan);
 				const refreshed = await this.db.getWorktreeById(current.worktree_id);
 				if (!refreshed) {
@@ -426,13 +427,15 @@ Closes #${issue.number}`
 	}
 }
 
-function createAgentRunner(config: Config, ai: AIService | null, worktree: WorktreeService, repoContext: RepoContext): AgentRunner {
+function createAgentRunner(config: Config, ai: AIService | null, worktree: WorktreeService, repoContext: RepoContext, vm?: VmService): AgentRunner {
 	if (config.agentHarness === "claude") {
 		return new ClaudeHarnessService(
 			{
 				bin: config.claudeBin,
 				permissionMode: config.claudePermissionMode,
 				timeoutMs: config.claudeTimeoutMs,
+				vmWorkflowFile: config.vmWorkflowFile,
+				vmRef: repoContext.defaultBranch,
 				...(config.claudeModel ? { model: config.claudeModel } : {})
 			},
 			{ repoContext, worktreeReader: worktree }
@@ -442,7 +445,7 @@ function createAgentRunner(config: Config, ai: AIService | null, worktree: Workt
 	if (!ai) {
 		throw new Error("AGENT_HARNESS=openai requires AI_API_BASE_URL, AI_API_KEY and AI_MODEL");
 	}
-	return new RepositoryAgentService(ai, worktree, repoContext, config.agentMaxTurns);
+	return new RepositoryAgentService(ai, worktree, repoContext, config.agentMaxTurns, vm);
 }
 
 function createProcessor(config: Config, db: DatabaseService, github: GitHubClient, ai: AIService | null, repoContext: RepoContext): ProcessorService {
@@ -452,7 +455,8 @@ function createProcessor(config: Config, db: DatabaseService, github: GitHubClie
 		defaultBranch: repoContext.defaultBranch,
 		commandTimeoutMs: config.commandTimeoutMs
 	});
-	const runner = createAgentRunner(config, ai, worktree, repoContext);
+	const vm = new GitHubVmService(github, config.vmWorkflowFile, repoContext.defaultBranch);
+	const runner = createAgentRunner(config, ai, worktree, repoContext, vm);
 	return new ProcessorService(db, github, ai, worktree, repoContext, config, runner);
 }
 

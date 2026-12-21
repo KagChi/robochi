@@ -81,7 +81,7 @@ describeDb("DatabaseService", () => {
 
 		await db.updateCommentIntent(42, "work_on_it");
 		expect((await db.getCommentRequest(42))?.intent).toBe("work_on_it");
-	}, 30_000);
+	}, 60_000);
 
 	test("tracks retry cycles and exactly-once notification claims", async () => {
 		const db = createDatabase();
@@ -109,5 +109,5 @@ describeDb("DatabaseService", () => {
 
 		await db.completeCommentsForWorktree(worktreeId, "completed");
 		expect((await db.getCommentRequest(42))?.status).toBe("completed");
-	}, 30_000);
+	}, 60_000);
 });

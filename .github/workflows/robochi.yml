@@ -1,6 +1,6 @@
 name: Robochi
 
-# Three triggers, one workflow:
+# Three triggers, one workflow, running inside the Bun 1.5 container image:
 #   - issue_comment: a human writes "@robochi ..." -> the dispatcher claims the
 #     mention and fires a fresh workflow_dispatch run (one VM per task).
 #   - workflow_dispatch (with issue_number): the task VM itself; does the work.
@@ -42,19 +42,18 @@ jobs:
        contains(github.event.comment.body, '@robochi') &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
+    container:
+      image: oven/bun:1.5
     timeout-minutes: 355
     steps:
-      - name: Checkout robochi worker
-        uses: actions/checkout@v4
-        with:
-          repository: KagChi/robochi
-          ref: main
-          path: robochi
+      - name: Install git in the runtime container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+          rm -rf /var/lib/apt/lists/*
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.5.0"
+      - name: Checkout robochi worker
+        run: git clone --depth 1 https://github.com/KagChi/robochi.git robochi
 
       - name: Install robochi dependencies
         working-directory: robochi
@@ -63,7 +62,6 @@ jobs:
       - name: Install Claude Code CLI
         run: |
           bun add -g @anthropic-ai/claude-code
-          echo "${HOME}/.bun/bin" >> "$GITHUB_PATH"
           claude --version
 
       - name: Build robochi worker (Bun 1.5 AOT)
@@ -102,6 +100,7 @@ jobs:
           TARGET_ISSUE: ${{ inputs.issue_number }}
           TARGET_COMMENT_ID: ${{ inputs.comment_id || '' }}
           BOT_USERNAME: ${{ vars.ROBOCHI_BOT_USERNAME || 'robochi' }}
+          ROBOCHI_VM_WORKFLOW_FILE: robochi-vm.yml
           POLL_INTERVAL: "1000"
         run: ./apps/worker/dist/robochi-worker
 
@@ -130,5 +129,6 @@ jobs:
           TARGET_ISSUE: ${{ github.event.issue.number || '' }}
           TARGET_COMMENT_ID: ${{ github.event.comment.id || '' }}
           BOT_USERNAME: ${{ vars.ROBOCHI_BOT_USERNAME || 'robochi' }}
+          ROBOCHI_VM_WORKFLOW_FILE: robochi-vm.yml
           POLL_INTERVAL: "30000"
         run: ./apps/worker/dist/robochi-worker

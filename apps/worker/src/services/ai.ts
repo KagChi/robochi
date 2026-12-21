@@ -111,12 +111,47 @@ const AGENT_TOOLS: ChatCompletionTool[] = [
 	{
 		type: "function",
 		function: {
+			name: "create_vm",
+			description:
+				"Create a fresh disposable VM (a GitHub Actions container with Bun 1.5 and the repository checked out) and run a shell command in it. Use it when a task needs a clean runtime or an isolated environment.",
+			parameters: {
+				type: "object",
+				properties: {
+					command: { type: "string", description: "Shell command the VM runs after checking out the repository." },
+					label: { type: "string", description: "Optional short label for the run." }
+				},
+				required: ["command"],
+				additionalProperties: false
+			}
+		}
+	},
+	{
+		type: "function",
+		function: {
+			name: "vm_status",
+			description: "List recent VM runs (no arguments) or read one VM run's status, jobs and log tail (run_id).",
+			parameters: {
+				type: "object",
+				properties: {
+					run_id: { type: "number", description: "Workflow run id to inspect." }
+				},
+				additionalProperties: false
+			}
+		}
+	},
+	{
+		type: "function",
+		function: {
 			name: "finish",
 			description: "Finish the task after the repository has been fully implemented and internally verified.",
 			parameters: {
 				type: "object",
 				properties: {
 					plan: { type: "string", description: "Concise summary of the completed implementation." },
+					pr_title: {
+						type: "string",
+						description: 'Conventional-commit style pull request title describing the change, e.g. "feat: add notes stats endpoint".'
+					},
 					verify_commands: {
 						type: "array",
 						items: { type: "string" },
