@@ -48,7 +48,8 @@ const FORWARDED_ENVIRONMENT_KEYS = [
 	"CLOUD_ML_REGION",
 	"ANTHROPIC_VERTEX_PROJECT_ID",
 	"GH_TOKEN",
-	"GH_REPO"
+	"GH_REPO",
+	"IS_SANDBOX"
 ];
 
 const PERMISSION_MODES = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"] as const;
